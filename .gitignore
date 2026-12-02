@@ -1,0 +1,11 @@
+build/
+out/
+vcpkg_installed/
+CMakeUserPresets.json
+.vs/
+*.user
+*.dll
+*.pdb
+*.lib
+*.exp
+*.ilk

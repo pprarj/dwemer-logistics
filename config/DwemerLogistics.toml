@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (c) 2026 Awrawra
+# Default configuration. Install at Data/SKSE/Plugins/DwemerLogistics.toml.
+# Settings can edit these values live and save them to this file.
+# Hotkeys use DirectInput scan codes; modifier bits: Shift=1, Ctrl=2, Alt=4.
+
+[crafting_queue]
+# Real seconds per produced unit; the queue advances only while the panel is drawn.
+seconds_per_unit = 0.35
+advance_game_time = false
+hotkey_open_panel = 0x23  # H
+hotkey_open_panel_modifiers = 0
+# Range within which a cached occupied-station position remains valid.
+station_radius = 250.0
+
+[container_routing]
+# Proximity deposit range, in game units.
+deposit_radius = 2048.0
+hotkey_deposit = 0x18  # O
+hotkey_deposit_modifiers = 0
+hotkey_configure_container = 0x17  # I, container under the crosshair
+hotkey_configure_container_modifiers = 0
+move_gold = false
+
+[virtual_inventory]
+# Save-time fallback list. Set container availability in the in-game form.
+global_containers = []
+
+[logging]
+# Release supports trace/debug/info; Debug builds always use trace.
+level = "info"
+
+[safety]
+max_items_per_operation = 500
