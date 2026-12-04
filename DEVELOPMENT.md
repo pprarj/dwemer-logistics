@@ -49,7 +49,7 @@ The default `DWEMERLOGISTICS_OUTPUT_FOLDER` is empty. Nothing is copied into a g
 or mod folder. An explicit nonempty cache value enables a post-build DLL/TOML copy;
 the person choosing that directory is responsible for safe installation.
 
-The 96 pure tests link only DwemerLogisticsEngine, with no game or SKSE runtime.
+The pure tests link only DwemerLogisticsEngine, with no game or SKSE runtime.
 Their executable exits nonzero on failure. Engine-bound behavior requires a separate
 in-game test. A passing build does not prove that the DLL loads in every runtime.
 The DLL targets SE/AE; VR is disabled. The handwritten SKSE declaration preserves

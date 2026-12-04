@@ -5,6 +5,7 @@
 // Only render callbacks use ImGui; input consumes an atomic context snapshot.
 
 #include "UIModule.h"
+#include "WorkshopUI.h"
 
 #include "AppConfig.h"
 #include "AutomatonModule.h"
@@ -43,6 +44,7 @@
 #include <cctype>
 #include <cstddef>
 #include <format>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -215,12 +217,14 @@ namespace DwemerLogistics::Core::UIModule
 		// name filter of the crafting recipe list and of the alchemy
 		// ingredient list. Cleared whenever the panel is closed
 		// (ClearSearchFields, called from OnFrameTick and on open).
+		std::uint32_t g_selectedRecipeFormID = 0;
 		char g_recipeSearchBuffer[64] = {};
 		char g_ingredientSearchBuffer[64] = {};
 
 		void ClearSearchFields()
 		{
 			g_recipeSearchBuffer[0] = '\0';
+			g_selectedRecipeFormID = 0;
 			g_ingredientSearchBuffer[0] = '\0';
 			g_itemSearchBuffer[0] = '\0';
 		}
@@ -311,7 +315,7 @@ namespace DwemerLogistics::Core::UIModule
 		// rather than being re-derived here - see g_cachedStation for why a
 		// second independent GetOccupiedFurniture read is not safe to rely
 		// on right after a CraftingMenuSwap-triggered open.
-		void RenderCraftingSection(RE::BGSKeyword* a_benchKeyword)
+		void RenderCraftingSection(RE::BGSKeyword* a_benchKeyword, bool a_refreshRequested)
 		{
 			auto& recipeCatalog = CraftingModule::GetRecipeCatalog();
 			auto& craftExecutor = CraftingModule::GetCraftExecutor();
@@ -341,21 +345,19 @@ namespace DwemerLogistics::Core::UIModule
 			// engine-call-wise once nothing is pending, so calling it every
 			// frame this section renders is safe.
 			const auto depositRadius = AppConfig::Get().containerRouting.depositRadius;
-			if (LogisticsModule::TryRelocatePendingContainers(depositRadius)) {
+			// Retry every frame; coalesce relocation, first visit and the header click.
+			if (LogisticsModule::TryRelocatePendingContainers(depositRadius) ||
+				!g_virtualInventoryEverRefreshed || a_refreshRequested) {
 				LogisticsModule::RebuildVirtualInventory(depositRadius);
 				g_virtualInventoryEverRefreshed = true;
 			}
 
-			if (!g_virtualInventoryEverRefreshed) {
-				LogisticsModule::RebuildVirtualInventory(depositRadius);
-				g_virtualInventoryEverRefreshed = true;
-			}
-
-			ImGuiMCP::Text("Station: %s", benchKeyword->GetFormEditorID());
-			ImGuiMCP::SameLine();
-			if (ImGuiMCP::Button("Refresh available materials")) {
-				LogisticsModule::RebuildVirtualInventory(depositRadius);
-			}
+			std::optional<Engine::Recipe> selectedRecipe, firstRecipe;
+			std::string selectedName, firstName;
+			{
+			WorkshopUI::Columns columns("crafting-columns"); columns.Next();
+			WorkshopUI::Section("Recipes", "Choose an available recipe, then set its quantity.");
+			ImGuiMCP::SetNextItemWidth(-1.0f);
 			ImGuiMCP::InputTextWithHint("##recipesearch", "Search recipes by name...", g_recipeSearchBuffer,
 				sizeof(g_recipeSearchBuffer));
 			const std::string_view recipeNeedle(g_recipeSearchBuffer);
@@ -384,6 +386,8 @@ namespace DwemerLogistics::Core::UIModule
 			std::size_t rowsRendered = 0;
 			std::size_t rowsMatchingSearch = 0;
 			bool rowsTruncated = false;
+			{
+			WorkshopUI::Region recipeList("recipe-list", WorkshopUI::ListHeight(12));
 			for (const auto& recipe : recipeCatalog.RecipesForBench(benchKeyword)) {
 				if (!recipe.conditionsPassed) {
 					continue;  // Recipe.h: never offered when conditions fail
@@ -448,33 +452,15 @@ namespace DwemerLogistics::Core::UIModule
 				}
 				++rowsRendered;
 
-				ImGuiMCP::Text("%s x%u (up to %u)", displayName, recipe.resultCount, maxCraftable);
-				ImGuiMCP::SameLine();
+				if (!firstRecipe) { firstRecipe = recipe; firstName = displayName; }
+				const auto caption = std::format("{} x{} (up to {})", displayName, recipe.resultCount, maxCraftable);
+				if (WorkshopUI::SelectRow(std::format("##recipe{}", recipe.sourceFormID).c_str(), caption.c_str(),
+					g_selectedRecipeFormID == recipe.sourceFormID)) g_selectedRecipeFormID = recipe.sourceFormID;
+				if (g_selectedRecipeFormID == recipe.sourceFormID) { selectedRecipe = recipe; selectedName = displayName; }
 
-				auto& quantity = g_recipeQuantities[recipe.sourceFormID];
-				if (quantity == 0) {
-					quantity = 1;  // first time this recipe is shown
-				}
-				ImGuiMCP::SetNextItemWidth(60.0f);
-				ImGuiMCP::InputScalar(
-					std::format("##qty{}", recipe.sourceFormID).c_str(), ImGuiMCP::ImGuiDataType_U32, &quantity);
-				// Not std::min: <windows.h> (pulled in by SKSEMenuFramework.h
-				// without NOMINMAX) redefines min/max as macros in this
-				// translation unit, which breaks std::min's syntax outright.
-				const auto configuredMax = AppConfig::Get().safety.maxItemsPerOperation;
-				const auto maxAllowed = configuredMax < maxCraftable ? configuredMax : maxCraftable;
-				if (quantity < 1) {
-					quantity = 1;
-				} else if (quantity > maxAllowed) {
-					quantity = maxAllowed;  // + virtual inventory cap
-				}
-				ImGuiMCP::SameLine();
-
-				if (ImGuiMCP::Button(std::format("Craft##{}", recipe.sourceFormID).c_str())) {
-					craftExecutor.Enqueue(recipe, quantity, benchKeyword);
-				}
 			}
 
+			}
 			if (!anyCraftable) {
 				ImGuiMCP::Text("No recipe at this station has enough material in your inventory or nearby "
 							 "registered containers.");
@@ -488,21 +474,63 @@ namespace DwemerLogistics::Core::UIModule
 					rowsRendered);
 			}
 
-			ImGuiMCP::Separator();
-			ImGuiMCP::Text("Queue:");
+			columns.Next();
+			WorkshopUI::Section("Recipe details");
+			if (!selectedRecipe && firstRecipe) {
+				selectedRecipe = firstRecipe; selectedName = firstName;
+				g_selectedRecipeFormID = selectedRecipe->sourceFormID;
+			}
+			if (selectedRecipe) {
+				const auto& recipe = *selectedRecipe;
+				ImGuiMCP::TextWrapped("%s", selectedName.c_str());
+				ImGuiMCP::Text("Produces %u per unit", recipe.resultCount);
+				{
+					WorkshopUI::Region materials("recipe-materials", WorkshopUI::ListHeight(6));
+					for (const auto& ingredient : recipe.ingredients) {
+						auto* form = RE::TESForm::LookupByID(ingredient.item.formID);
+						const char* name = form && form->GetName()[0] ? form->GetName() : ingredient.item.editorID.c_str();
+						ImGuiMCP::TextWrapped("%s: need %u / available %u", name,
+							ingredient.count, virtualInventory.Available(ingredient.item));
+					}
+				}
+				const auto maxCraftable = Engine::MaxCraftable(recipe, virtualInventory);
+				auto& quantity = g_recipeQuantities[recipe.sourceFormID];
+				if (quantity == 0) quantity = 1;
+				ImGuiMCP::Text("Quantity (up to %u)", maxCraftable);
+				ImGuiMCP::SetNextItemWidth(-1.0f);
+				ImGuiMCP::InputScalar(std::format("##qty{}", recipe.sourceFormID).c_str(),
+					ImGuiMCP::ImGuiDataType_U32, &quantity);
+				const auto configuredMax = AppConfig::Get().safety.maxItemsPerOperation;
+				const auto maxAllowed = configuredMax < maxCraftable ? configuredMax : maxCraftable;
+				if (quantity < 1) quantity = 1;
+				else if (quantity > maxAllowed) quantity = maxAllowed;
+				if (WorkshopUI::PrimaryButton(std::format("Craft##{}", recipe.sourceFormID).c_str())) {
+					craftExecutor.Enqueue(recipe, quantity, benchKeyword);
+				}
+			} else ImGuiMCP::TextWrapped("No recipe selected. Refresh materials or change the search.");
+			}
+			WorkshopUI::Section("Crafting queue");
+			{
+			WorkshopUI::Region queueList("craft-queue", WorkshopUI::ListHeight(6));
+			if (craftExecutor.Queue().Orders().empty()) ImGuiMCP::TextWrapped("Your queue is empty.");
+			std::optional<std::size_t> cancelOrder;
 			for (const auto& order : craftExecutor.Queue().Orders()) {
 				auto* orderForm = RE::TESForm::LookupByID(order.recipe.resultItem.formID);
 				const char* orderDisplayName = orderForm && orderForm->GetName()[0] != '\0'
 					? orderForm->GetName()
 					: order.recipe.resultItem.editorID.c_str();
 
-				ImGuiMCP::Text("%s %u/%u", orderDisplayName, order.quantityCompleted, order.quantityRequested);
-				ImGuiMCP::SameLine();
 				if (ImGuiMCP::Button(std::format("Cancel##{}", order.id).c_str())) {
-					craftExecutor.Cancel(order.id);
+					cancelOrder = order.id;
 				}
+				ImGuiMCP::SameLine();
+				ImGuiMCP::AlignTextToFramePadding();
+				ImGuiMCP::TextWrapped("%s %u/%u", orderDisplayName, order.quantityCompleted, order.quantityRequested);
 			}
+			// Cancel erases the order; defer it until no iterator/reference is in use.
+			if (cancelOrder) craftExecutor.Cancel(*cancelOrder);
 
+			}
 			// "sem producao offline" - only ticks while
 			// the panel (and therefore the station) is actually being used,
 			// using the same real frame time the framework already tracks.
@@ -535,7 +563,8 @@ namespace DwemerLogistics::Core::UIModule
 			const char* displayName = IngredientDisplayName(a_item, a_ingredient);
 
 			const auto count = a_virtualInventory.Available(a_item);
-			if (ImGuiMCP::Checkbox(std::format("{} ({})##{}", displayName, count, a_item.formID).c_str(), &selected)) {
+			if (WorkshopUI::Checkbox(std::format("##ingredient{}", a_item.formID).c_str(),
+				std::format("{} ({})", displayName, count).c_str(), &selected)) {
 				if (selected) {
 					g_selectedIngredientFormIDs.insert(a_item.formID);
 				} else {
@@ -554,7 +583,7 @@ namespace DwemerLogistics::Core::UIModule
 		// (every available ingredient, the behavior that already existed)
 		// and "known recipes" (ingredients grouped by an effect 2+ of them
 		// currently share, Engine::GroupIngredientsByEffect).
-		void RenderAlchemySection()
+		void RenderAlchemySection(bool a_refreshRequested)
 		{
 			auto& virtualInventory = LogisticsModule::GetVirtualInventory();
 			auto& alchemyExecutor = LogisticsModule::GetAlchemyCraftExecutor();
@@ -566,19 +595,13 @@ namespace DwemerLogistics::Core::UIModule
 			// have been spent at a station nowhere near the container this
 			// player is now standing next to.
 			const auto depositRadius = AppConfig::Get().containerRouting.depositRadius;
-			if (LogisticsModule::TryRelocatePendingContainers(depositRadius)) {
+			// Retry every frame; coalesce relocation, first visit and the header click.
+			if (LogisticsModule::TryRelocatePendingContainers(depositRadius) ||
+				!g_virtualInventoryEverRefreshed || a_refreshRequested) {
 				LogisticsModule::RebuildVirtualInventory(depositRadius);
 				g_virtualInventoryEverRefreshed = true;
 			}
 
-			if (!g_virtualInventoryEverRefreshed) {
-				LogisticsModule::RebuildVirtualInventory(depositRadius);
-				g_virtualInventoryEverRefreshed = true;
-			}
-
-			if (ImGuiMCP::Button("Refresh available ingredients")) {
-				LogisticsModule::RebuildVirtualInventory(depositRadius);
-			}
 			ImGuiMCP::Text("(includes your inventory + any registered container within %.0f units)",
 				depositRadius);
 			ImGuiMCP::Separator();
@@ -590,6 +613,12 @@ namespace DwemerLogistics::Core::UIModule
 			const auto knowledge = EngineBound::BuildAlchemyIngredientKnowledge(virtualInventory);
 			const auto effectGroups = Engine::GroupIngredientsByEffect(knowledge, virtualInventory);
 
+			std::vector<RE::TESForm*> selectedForms;
+			{
+			WorkshopUI::Columns columns("alchemy-columns"); columns.Next();
+			WorkshopUI::Section("Ingredients", "Choose 2 to 4 ingredients. Known effects can narrow the list.");
+			{
+			WorkshopUI::Region effects("known-effects", WorkshopUI::ListHeight(5));
 			ImGuiMCP::Text("Known recipes:");
 			if (ImGuiMCP::RadioButton(
 					"All ingredients (free selection)", g_selectedAlchemyEffectFilter == 0)) {
@@ -611,17 +640,20 @@ namespace DwemerLogistics::Core::UIModule
 			}
 			ImGuiMCP::Separator();
 
+			}
 			// Ingredient picker, filtered by the mode chosen above.
 			// both branches below are capped at
 			// kMaxRenderedListRows - same reasoning as the analogous cap in
 			// RenderCraftingSection (a heavily-modded install can make
 			// KnownItems far larger than anything seen in testing here).
+			ImGuiMCP::SetNextItemWidth(-1.0f);
 			ImGuiMCP::InputTextWithHint("##ingredientsearch", "Search ingredients by name...",
 				g_ingredientSearchBuffer, sizeof(g_ingredientSearchBuffer));
 			const std::string_view ingredientNeedle(g_ingredientSearchBuffer);
-			std::vector<RE::TESForm*> selectedForms;
 			std::size_t ingredientsShown = 0;
 			bool ingredientsTruncated = false;
+			{
+			WorkshopUI::Region ingredients("ingredient-list", WorkshopUI::ListHeight(12));
 			if (g_selectedAlchemyEffectFilter == 0) {
 				for (const auto& item : virtualInventory.KnownItems()) {
 					if (item.formID == 0) {
@@ -686,8 +718,13 @@ namespace DwemerLogistics::Core::UIModule
 			}
 
 			ImGuiMCP::Separator();
+			}
+			columns.Next();
+			WorkshopUI::Section("Mixture", "Selection stays visible while searching.");
+			for (auto* form : selectedForms) ImGuiMCP::TextWrapped("%s", form->GetName());
 			const bool canEnqueue = selectedForms.size() >= 2 && selectedForms.size() <= 4;
-			ImGuiMCP::Text("%zu ingredient(s) selected.", selectedForms.size());
+			ImGuiMCP::Text("%zu / 4 ingredient(s) selected.", selectedForms.size());
+			if (!canEnqueue) ImGuiMCP::TextWrapped("Select 2 to 4 ingredients to add a mixture.");
 
 			if (canEnqueue) {
 				// Quantity clamp reuses Engine::MaxCraftable the same way
@@ -701,7 +738,8 @@ namespace DwemerLogistics::Core::UIModule
 				}
 				const auto maxCraftable = Engine::MaxCraftable(adHocRecipe, virtualInventory);
 
-				ImGuiMCP::SetNextItemWidth(60.0f);
+				ImGuiMCP::Text("Quantity");
+				ImGuiMCP::SetNextItemWidth(-1.0f);
 				ImGuiMCP::InputScalar("##alchemyQty", ImGuiMCP::ImGuiDataType_U32, &g_alchemyQuantity);
 				// Not std::min: <windows.h> (pulled in by SKSEMenuFramework.h
 				// without NOMINMAX) redefines min/max as macros in this
@@ -714,28 +752,34 @@ namespace DwemerLogistics::Core::UIModule
 				} else if (maxAllowed > 0 && g_alchemyQuantity > maxAllowed) {
 					g_alchemyQuantity = maxAllowed;
 				}
-				ImGuiMCP::SameLine();
-				ImGuiMCP::Text("(up to %u)", maxCraftable);
-				ImGuiMCP::SameLine();
+				ImGuiMCP::Text("Available: up to %u", maxCraftable);
 
-				if (maxCraftable > 0 && ImGuiMCP::Button("Add to queue")) {
+				if (maxCraftable > 0 && WorkshopUI::PrimaryButton("Add to queue")) {
 					if (alchemyExecutor.EnqueueCraft(selectedForms, g_alchemyQuantity)) {
 						g_selectedIngredientFormIDs.clear();
 					}
 				}
 			}
 
-			ImGuiMCP::Separator();
-			ImGuiMCP::Text("Queue:");
-			for (const auto& order : alchemyExecutor.Queue().Orders()) {
-				ImGuiMCP::Text("%s %u/%u", order.recipe.resultItem.editorID.c_str(), order.quantityCompleted,
-					order.quantityRequested);
-				ImGuiMCP::SameLine();
-				if (ImGuiMCP::Button(std::format("Cancel##alchemy{}", order.id).c_str())) {
-					alchemyExecutor.Cancel(order.id);
-				}
 			}
+			WorkshopUI::Section("Alchemy queue");
+			{
+			WorkshopUI::Region queueList("alchemy-queue", WorkshopUI::ListHeight(6));
+			if (alchemyExecutor.Queue().Orders().empty()) ImGuiMCP::TextWrapped("Your queue is empty.");
+			std::optional<std::size_t> cancelOrder;
+			for (const auto& order : alchemyExecutor.Queue().Orders()) {
+				if (ImGuiMCP::Button(std::format("Cancel##alchemy{}", order.id).c_str())) {
+					cancelOrder = order.id;
+				}
+				ImGuiMCP::SameLine();
+				ImGuiMCP::AlignTextToFramePadding();
+				ImGuiMCP::TextWrapped("%s %u/%u", order.recipe.resultItem.editorID.c_str(), order.quantityCompleted,
+					order.quantityRequested);
+			}
+			// Cancel erases the order; defer it until no iterator/reference is in use.
+			if (cancelOrder) alchemyExecutor.Cancel(*cancelOrder);
 
+			}
 			// ("sem producao offline"), same rule Module A
 			// follows: only ticks while this tab is actually being viewed.
 			alchemyExecutor.Tick(static_cast<double>(ImGuiMCP::GetIO()->DeltaTime), virtualInventory);
@@ -781,8 +825,7 @@ namespace DwemerLogistics::Core::UIModule
 
 			std::size_t toRemove = a_rules.size();  // sentinel: size means "nothing to remove"
 			for (std::size_t i = 0; i < a_rules.size(); ++i) {
-				ImGuiMCP::Text("  %s", DescribeRule(a_rules[i]).c_str());
-				ImGuiMCP::SameLine();
+				ImGuiMCP::TextWrapped("%s", DescribeRule(a_rules[i]).c_str());
 				if (ImGuiMCP::Button(std::format("Remove##{}{}", a_idPrefix, i).c_str())) {
 					toRemove = i;
 				}
@@ -806,25 +849,20 @@ namespace DwemerLogistics::Core::UIModule
 		void RenderAddRuleForm(Engine::VirtualInventory& a_virtualInventory)
 		{
 			ImGuiMCP::Text("Add rule to:");
-			ImGuiMCP::SameLine();
 			if (ImGuiMCP::RadioButton("Whitelist##ruletarget", g_newRuleTarget == NewRuleTarget::kWhitelist)) {
 				g_newRuleTarget = NewRuleTarget::kWhitelist;
 			}
-			ImGuiMCP::SameLine();
 			if (ImGuiMCP::RadioButton("Blacklist##ruletarget", g_newRuleTarget == NewRuleTarget::kBlacklist)) {
 				g_newRuleTarget = NewRuleTarget::kBlacklist;
 			}
 
 			ImGuiMCP::Text("Rule type:");
-			ImGuiMCP::SameLine();
 			if (ImGuiMCP::RadioButton("Keyword##ruletype", g_newRuleKind == NewRuleKind::kKeyword)) {
 				g_newRuleKind = NewRuleKind::kKeyword;
 			}
-			ImGuiMCP::SameLine();
 			if (ImGuiMCP::RadioButton("Form type##ruletype", g_newRuleKind == NewRuleKind::kFormType)) {
 				g_newRuleKind = NewRuleKind::kFormType;
 			}
-			ImGuiMCP::SameLine();
 			if (ImGuiMCP::RadioButton("Specific item##ruletype", g_newRuleKind == NewRuleKind::kItem)) {
 				g_newRuleKind = NewRuleKind::kItem;
 			}
@@ -832,10 +870,10 @@ namespace DwemerLogistics::Core::UIModule
 			auto& targetList = g_newRuleTarget == NewRuleTarget::kWhitelist ? g_editingConfig.rules : g_editingConfig.blacklist;
 
 			if (g_newRuleKind == NewRuleKind::kKeyword) {
+				ImGuiMCP::SetNextItemWidth(-1.0f);
 				ImGuiMCP::InputTextWithHint(
 					"##keywordinput", "Keyword EditorID, e.g. VendorItemPotion", g_newRuleKeywordBuffer, sizeof(g_newRuleKeywordBuffer));
-				ImGuiMCP::SameLine();
-				if (ImGuiMCP::Button("Add##addkeywordrule") && g_newRuleKeywordBuffer[0] != '\0') {
+					if (ImGuiMCP::Button("Add##addkeywordrule") && g_newRuleKeywordBuffer[0] != '\0') {
 					// Resolved before persisting (: keyword rules
 					// persist as a stable symbolic criterion, never free
 					// text) - same TESForm::LookupByEditorID<T> pattern
@@ -854,16 +892,17 @@ namespace DwemerLogistics::Core::UIModule
 					}
 				}
 			} else if (g_newRuleKind == NewRuleKind::kFormType) {
+				ImGuiMCP::SetNextItemWidth(-1.0f);
 				ImGuiMCP::Combo("##formtypeinput", &g_newRuleFormTypeIndex, kFormTypeOptions,
 					static_cast<int>(std::size(kFormTypeOptions)));
-				ImGuiMCP::SameLine();
-				if (ImGuiMCP::Button("Add##addformtyperule")) {
+					if (ImGuiMCP::Button("Add##addformtyperule")) {
 					Engine::MatchRule rule;
 					rule.kind = Engine::MatchRule::Kind::FormType;
 					rule.formType = kFormTypeOptions[g_newRuleFormTypeIndex];
 					targetList.push_back(std::move(rule));
 				}
 			} else {
+				ImGuiMCP::SetNextItemWidth(-1.0f);
 				ImGuiMCP::InputTextWithHint(
 					"##itemsearch", "Search known items by name...", g_itemSearchBuffer, sizeof(g_itemSearchBuffer));
 				const std::string needle(g_itemSearchBuffer);
@@ -888,7 +927,7 @@ namespace DwemerLogistics::Core::UIModule
 							continue;
 						}
 						++shown;
-						if (ImGuiMCP::Selectable(std::format("{}##itemresult{}", displayName, item.formID).c_str())) {
+						if (WorkshopUI::SelectRow(std::format("##itemresult{}", item.formID).c_str(), displayName.c_str(), false)) {
 							Engine::MatchRule rule;
 							rule.kind = Engine::MatchRule::Kind::FormIdentity;
 							rule.formIdentity = item;
@@ -954,20 +993,15 @@ namespace DwemerLogistics::Core::UIModule
 			}
 
 			// Name text is rendered separately: user ##/### must never become an ImGui ID or hide its suffix.
-			ImGuiMCP::Text("Selected fallback: %s", candidates[currentIndex].second.c_str());
-			if (ImGuiMCP::BeginCombo("Fallback container (unmatched items only)", "Choose a container")) {
+			ImGuiMCP::TextWrapped("Selected fallback: %s", candidates[currentIndex].second.c_str());
+			ImGuiMCP::TextWrapped("Unmatched items destination");
+			ImGuiMCP::SetNextItemWidth(-1.0f);
+			if (ImGuiMCP::BeginCombo("##fallbackpicker", "Choose a container")) {
 				for (std::size_t i = 0; i < candidates.size(); ++i) {
-					const bool selected = i == currentIndex;
-					const auto textPosition = ImGuiMCP::GetCursorPos();
-					if (ImGuiMCP::Selectable(std::format("##fallback{}", candidates[i].first).c_str(), selected)) {
-						g_editingConfig.routerFallbackFormID = candidates[i].first;
-					}
-					const auto nextPosition = ImGuiMCP::GetCursorPos();
-					ImGuiMCP::SetCursorPos(textPosition);
 					const auto text = candidates[i].first == 0 ? candidates[i].second :
 						std::format("{} ({:#010x})", candidates[i].second, candidates[i].first);
-					ImGuiMCP::TextUnformatted(text.c_str());
-					ImGuiMCP::SetCursorPos(nextPosition);
+					if (WorkshopUI::SelectRow(std::format("##fallback{}", candidates[i].first).c_str(),
+						text.c_str(), i == currentIndex)) g_editingConfig.routerFallbackFormID = candidates[i].first;
 				}
 				ImGuiMCP::EndCombo();
 			}
@@ -985,91 +1019,64 @@ namespace DwemerLogistics::Core::UIModule
 		void RenderContainerConfigSection()
 		{
 			auto& registry = LogisticsModule::GetContainerRegistry();
-
-			ImGuiMCP::Text("Configuring: %s (formID %#010x)", g_editingConfig.displayName.c_str(), g_configuringContainerFormID);
-			ImGuiMCP::Separator();
-			ImGuiMCP::InputText("Name in Dwemer Logistics", g_containerNameBuffer.data(), g_containerNameBuffer.size());
+			WorkshopUI::Section("Container name", "This name appears only in Dwemer Logistics. Apply saves it.");
+			ImGuiMCP::TextWrapped("%s", g_editingConfig.displayName.c_str());
+			ImGuiMCP::SetNextItemWidth(-1.0f);
+			ImGuiMCP::InputText("##containername", g_containerNameBuffer.data(), g_containerNameBuffer.size());
 			if (ImGuiMCP::Button("Restore default name")) SetContainerNameBuffer(g_defaultContainerName);
-			ImGuiMCP::TextWrapped("This name identifies only this container in Dwemer Logistics. Apply saves it. "
-				"An empty or whitespace-only name uses the default name.");
-			ImGuiMCP::Separator();
-			ImGuiMCP::TextWrapped("These rules decide what THIS container accepts as a destination. "
-				"Set ingredient rules on your ingredient container and smithing rules on your smithing container.");
-
-			ImGuiMCP::Text("Matching mode:");
-			if (ImGuiMCP::RadioButton(
-					"Content match (accepts anything it already holds >=1 unit of)##mode",
-					g_editingConfig.mode == Engine::ContainerMode::ContentMatch)) {
-				g_editingConfig.mode = Engine::ContainerMode::ContentMatch;
-			}
-			if (ImGuiMCP::RadioButton(
-					"Rule based (only the whitelist rules below)##mode", g_editingConfig.mode == Engine::ContainerMode::RuleBased)) {
-				g_editingConfig.mode = Engine::ContainerMode::RuleBased;
-			}
-			if (ImGuiMCP::RadioButton("Both (either condition)##mode", g_editingConfig.mode == Engine::ContainerMode::Both)) {
-				g_editingConfig.mode = Engine::ContainerMode::Both;
-			}
-
-			ImGuiMCP::Separator();
-			int priority = g_editingConfig.priority;
-			if (ImGuiMCP::InputScalar("Priority (higher wins ties)", ImGuiMCP::ImGuiDataType_S32, &priority)) {
-				g_editingConfig.priority = priority;
-			}
-
-			ImGuiMCP::Separator();
-			ImGuiMCP::Checkbox(
-				"Router (forwards deposited items to matching destinations)", &g_editingConfig.isRouter);
-			if (g_editingConfig.isRouter) {
-				ImGuiMCP::TextWrapped("A router checks all other registered containers using THEIR rules and contents. "
-					"The fallback below receives only items with no matching destination. "
-					"Without a fallback, unmatched items stay in this router.");
-				RenderFallbackPicker(registry);
-			} else {
-				// Cleared once Router is unchecked so re-checking it later
-				// never silently resurrects a stale choice from before -
-				// Router::RouteItem only ever reads this field when
-				// isRouter is true, so this is a UX safeguard, not a
-				// correctness fix.
-				g_editingConfig.routerFallbackFormID = 0;
-			}
-
-			ImGuiMCP::Separator();
-			// opt-in for the Tier 3 automaton's
-			// global distribution - deliberately never consulted by the
-			// manual hotkey or the Tier 1/2 automaton (confirmed
-			// Tier 3-exclusive benefit).
-			ImGuiMCP::Checkbox(
-				"Available globally (Tier 3 automaton only, ignores distance)", &g_editingConfig.globallyAvailable);
-
-			ImGuiMCP::Separator();
-			ImGuiMCP::Text("Whitelist rules (used by Rule based / Both):");
-			RenderRuleList(g_editingConfig.rules, "wl");
-			ImGuiMCP::Separator();
-			ImGuiMCP::Text("Blacklist rules (always rejected first):");
-			RenderRuleList(g_editingConfig.blacklist, "bl");
-			ImGuiMCP::Separator();
-			RenderAddRuleForm(LogisticsModule::GetVirtualInventory());
-
-			ImGuiMCP::Separator();
-			if (ImGuiMCP::Button("Apply")) {
-				auto candidate = g_editingConfig;
-				candidate.displayName = Engine::ResolveContainerName(g_containerNameBuffer.data(), g_defaultContainerName);
-				if (registry.SetConfig(g_configuringContainerFormID, candidate)) {
-					g_editingConfig = std::move(candidate);
-					SetContainerNameBuffer(g_editingConfig.displayName);
-					g_configFormMessage = "Saved.";
-				} else {
-					g_configFormMessage = "Rejected: this fallback would close a cycle among router containers "
-										 "- pick a different fallback or turn Router off.";
+			ImGuiMCP::TextWrapped("An empty or whitespace-only name uses the default name.");
+			{
+				WorkshopUI::Columns columns("container-columns"); columns.Next();
+				WorkshopUI::Section("Receiving", "Choose what THIS container accepts as a destination.");
+				if (ImGuiMCP::RadioButton("Content match##mode", g_editingConfig.mode == Engine::ContainerMode::ContentMatch))
+					g_editingConfig.mode = Engine::ContainerMode::ContentMatch;
+				ImGuiMCP::TextWrapped("Accepts items it already holds. An empty container does not accept everything.");
+				if (ImGuiMCP::RadioButton("Rule based##mode", g_editingConfig.mode == Engine::ContainerMode::RuleBased))
+					g_editingConfig.mode = Engine::ContainerMode::RuleBased;
+				ImGuiMCP::TextWrapped("Accepts only items allowed by the whitelist below.");
+				if (ImGuiMCP::RadioButton("Both##mode", g_editingConfig.mode == Engine::ContainerMode::Both))
+					g_editingConfig.mode = Engine::ContainerMode::Both;
+				ImGuiMCP::TextWrapped("Either content or a whitelist rule can match. Exclusions always win.");
+				WorkshopUI::Section("Allowed rules");
+				{ WorkshopUI::Region rules("allowed-rules", WorkshopUI::ListHeight(5)); RenderRuleList(g_editingConfig.rules, "wl"); }
+				if (ImGuiMCP::CollapsingHeader("Exclusions (always rejected first)")) {
+					WorkshopUI::Region rules("excluded-rules", WorkshopUI::ListHeight(5));
+					RenderRuleList(g_editingConfig.blacklist, "bl");
+				}
+				if (ImGuiMCP::CollapsingHeader("Add a rule")) RenderAddRuleForm(LogisticsModule::GetVirtualInventory());
+				columns.Next();
+				WorkshopUI::Section("Distribution", "Routing and global availability are independent options.");
+				WorkshopUI::Checkbox("##router", "Router: forward direct deposits", &g_editingConfig.isRouter);
+				if (g_editingConfig.isRouter) {
+					ImGuiMCP::TextWrapped("Checks other registered destinations using THEIR rules and contents. "
+						"Only unmatched items use the destination below; without one they stay here.");
+					RenderFallbackPicker(registry);
+				} else g_editingConfig.routerFallbackFormID = 0;
+				ImGuiMCP::Separator();
+				WorkshopUI::Checkbox("##global", "Global destination (Tier 3)", &g_editingConfig.globallyAvailable);
+				ImGuiMCP::TextWrapped("The Expert automaton can reach this destination from any cell. "
+					"Its content/rules still decide what it accepts. This does not extend the local hotkey.");
+				if (ImGuiMCP::CollapsingHeader("Advanced")) {
+					ImGuiMCP::Text("Reference: %#010x", g_configuringContainerFormID);
+					ImGuiMCP::TextWrapped("Priority: higher wins destination ties.");
+					int priority = g_editingConfig.priority;
+					ImGuiMCP::SetNextItemWidth(-1.0f);
+					if (ImGuiMCP::InputScalar("##priority", ImGuiMCP::ImGuiDataType_S32, &priority)) g_editingConfig.priority = priority;
 				}
 			}
-			ImGuiMCP::SameLine();
-			if (ImGuiMCP::Button("Close##containerconfig")) {
-				g_window->IsOpen = false;
-				DiscardContainerEdits();
-			}
-			if (!g_configFormMessage.empty()) {
-				ImGuiMCP::TextWrapped("%s", g_configFormMessage.c_str());
+		}
+
+		void ApplyContainerEdits()
+		{
+			auto& registry = LogisticsModule::GetContainerRegistry();
+			auto candidate = g_editingConfig;
+			candidate.displayName = Engine::ResolveContainerName(g_containerNameBuffer.data(), g_defaultContainerName);
+			if (registry.SetConfig(g_configuringContainerFormID, candidate)) {
+				g_editingConfig = std::move(candidate);
+				SetContainerNameBuffer(g_editingConfig.displayName);
+				g_configFormMessage = "Saved.";
+			} else {
+				g_configFormMessage = "Rejected: router fallback cycle. Choose another unmatched destination or turn Router off.";
 			}
 		}
 
@@ -1278,16 +1285,14 @@ namespace DwemerLogistics::Core::UIModule
 			const char* a_label, std::uint32_t a_hotkey, std::uint32_t a_modifiers, HotkeyCaptureTarget a_target)
 		{
 			if (g_capturingHotkey == a_target) {
-				ImGuiMCP::Text("%s: hold Shift/Ctrl/Alt (optional), then press the key...", a_label);
-				ImGuiMCP::SameLine();
+				ImGuiMCP::TextWrapped("%s: hold Shift/Ctrl/Alt (optional), then press the key...", a_label);
 				if (ImGuiMCP::Button(std::format("Cancel##{}", a_label).c_str())) {
 					CancelHotkeyCapture();
 				}
 			} else {
 				const char* name = ScanCodeName(a_hotkey);
-				ImGuiMCP::Text("%s: %s%s", a_label, ModifierPrefix(a_modifiers).c_str(),
+				ImGuiMCP::TextWrapped("%s: %s%s", a_label, ModifierPrefix(a_modifiers).c_str(),
 					name ? name : "(unrecognized key)");
-				ImGuiMCP::SameLine();
 				if (ImGuiMCP::Button(std::format("Rebind##{}", a_label).c_str())) {
 					g_captureSurface = g_renderingSettings;
 					g_capturingHotkey = a_target;
@@ -1306,36 +1311,36 @@ namespace DwemerLogistics::Core::UIModule
 			auto& config = AppConfig::GetMutable();
 			bool changed = false;
 
-			// Show the editable settings before the diagnostic readouts.
-			if (ImGuiMCP::Button("Save")) {
-				if (AppConfig::SaveToFile()) {
-					spdlog::info("UIModule: settings saved to config/DwemerLogistics.toml.");
-				} else {
-					spdlog::error("UIModule: failed to save settings - see previous log line for the reason.");
-				}
-			}
-			ImGuiMCP::Text("Unsaved changes apply immediately but are lost on restart until you Save.");
-			ImGuiMCP::Separator();
-
-			ImGuiMCP::Text("Crafting queue");
-			changed |= ImGuiMCP::InputScalar("Seconds per produced unit", ImGuiMCP::ImGuiDataType_Double,
-				&config.craftingQueue.secondsPerUnit);
-			changed |= ImGuiMCP::Checkbox("Advance game time while producing",
-				&config.craftingQueue.advanceGameTime);
+			ImGuiMCP::TextWrapped("Changes apply immediately. Save keeps them after restart.");
+			WorkshopUI::Section("Controls");
 			RenderHotkeyRow("Panel hotkey", config.craftingQueue.hotkeyOpenPanel,
 				config.craftingQueue.hotkeyOpenPanelModifiers, HotkeyCaptureTarget::kOpenPanel);
-			changed |= ImGuiMCP::SliderFloat("Station detection radius", &config.craftingQueue.stationRadius,
-				50.0f, 1000.0f, "%.0f");
-
-			ImGuiMCP::Separator();
-			ImGuiMCP::Text("Container routing");
-			changed |= ImGuiMCP::SliderFloat("Deposit/virtual inventory radius",
-				&config.containerRouting.depositRadius, 100.0f, 8192.0f, "%.0f");
-			changed |= ImGuiMCP::Checkbox("Move gold during proximity deposit", &config.containerRouting.moveGold);
 			RenderHotkeyRow("Configure-container hotkey", config.containerRouting.hotkeyConfigureContainer,
 				config.containerRouting.hotkeyConfigureContainerModifiers, HotkeyCaptureTarget::kConfigureContainer);
 			RenderHotkeyRow("Deposit hotkey", config.containerRouting.hotkeyDeposit,
 				config.containerRouting.hotkeyDepositModifiers, HotkeyCaptureTarget::kDeposit);
+			{
+			WorkshopUI::Columns columns("settings-columns"); columns.Next();
+			WorkshopUI::Section("Crafting queue");
+			ImGuiMCP::TextWrapped("Seconds per produced unit");
+			ImGuiMCP::SetNextItemWidth(-1.0f);
+			changed |= ImGuiMCP::InputScalar("##Seconds per produced unit", ImGuiMCP::ImGuiDataType_Double,
+				&config.craftingQueue.secondsPerUnit);
+			changed |= WorkshopUI::Checkbox("##advance-time", "Advance game time while producing",
+				&config.craftingQueue.advanceGameTime);
+			ImGuiMCP::TextWrapped("Station detection radius");
+			ImGuiMCP::SetNextItemWidth(-1.0f);
+			changed |= ImGuiMCP::SliderFloat("##Station detection radius", &config.craftingQueue.stationRadius,
+				50.0f, 1000.0f, "%.0f");
+
+			ImGuiMCP::Separator();
+			columns.Next();
+			WorkshopUI::Section("Logistics");
+			ImGuiMCP::TextWrapped("Deposit/virtual inventory radius");
+			ImGuiMCP::SetNextItemWidth(-1.0f);
+			changed |= ImGuiMCP::SliderFloat("##Deposit/virtual inventory radius",
+				&config.containerRouting.depositRadius, 100.0f, 8192.0f, "%.0f");
+			changed |= WorkshopUI::Checkbox("##move-gold", "Move gold during proximity deposit", &config.containerRouting.moveGold);
 			// Keep the latest operation result available in the panel as well as the log.
 			if (!g_lastDepositResult.empty()) {
 				ImGuiMCP::TextWrapped("Last deposit: %s", g_lastDepositResult.c_str());
@@ -1345,6 +1350,8 @@ namespace DwemerLogistics::Core::UIModule
 			// 3 tiers now - player feedback
 			// already established that internal doc references never
 			// belong in player-visible text, so this stays a comment only.
+			}
+			if (ImGuiMCP::CollapsingHeader("Diagnostics and safety")) {
 			ImGuiMCP::Text("Automaton");
 			const auto& summonWatcher = AutomatonModule::GetSummonWatcher();
 			ImGuiMCP::Text("Tier 1 resolved: %s", summonWatcher.IsResolved(EngineBound::AutomatonTier::kTier1) ? "yes" : "NO");
@@ -1364,7 +1371,7 @@ namespace DwemerLogistics::Core::UIModule
 			// and open its config form (mode/priority/whitelist/blacklist/
 			// isRouter/fallback,) - only a container registered
 			// this way is ever seen by the virtual inventory (Module C).
-			ImGuiMCP::Text("Registered containers: %zu (aim at a container and press the hotkey above to add/configure one).",
+			ImGuiMCP::TextWrapped("Registered containers: %zu (aim at a container and press the hotkey above to add/configure one).",
 				LogisticsModule::GetContainerRegistry().All().size());
 			// Expose current registry state to diagnose save/restore and unresolved references.
 			if (const auto lastSave = LogisticsModule::GetContainerRegistry().LastSaveCount()) {
@@ -1374,12 +1381,12 @@ namespace DwemerLogistics::Core::UIModule
 					// above was seen in memory but NEVER reached the co-save
 					// file, a distinction LastSaveCount alone could not
 					// make (see log for the OpenRecord error, if reachable).
-					ImGuiMCP::TextColored(ImGuiMCP::ImVec4(1.0f, 0.3f, 0.3f, 1.0f),
+					WorkshopUI::Warning(ImGuiMCP::ImVec4(1.0f, 0.55f, 0.5f, 1.0f),
 						"Last save SAW %zu registered container(s) but FAILED to write the co-save record "
 						"(OpenRecord failed) - none of them will survive a reload. See log.",
 						*lastSave);
 				} else {
-					ImGuiMCP::Text("Last save wrote %zu registered container(s) to co-save (this session only - "
+					ImGuiMCP::TextWrapped("Last save wrote %zu registered container(s) to co-save (this session only - "
 								 "check this right after pressing F5, before closing the game).",
 						*lastSave);
 				}
@@ -1390,19 +1397,19 @@ namespace DwemerLogistics::Core::UIModule
 				if (restored < total) {
 					// Unresolved references can recover when their cells load. The proximity retry
 					// avoids requiring manual registration for a temporarily unloaded cell.
-					ImGuiMCP::TextColored(ImGuiMCP::ImVec4(1.0f, 0.6f, 0.2f, 1.0f),
+					WorkshopUI::Warning(ImGuiMCP::ImVec4(1.0f, 0.6f, 0.2f, 1.0f),
 						"Last save load: restored %zu of %zu previously-registered container(s) - "
 						"%zu not found yet (its cell may not be loaded this session). Walk near it and "
-						"press Refresh below - only re-register manually if that never resolves it.",
+						"use Refresh in a Crafting/Alchemy header - only re-register manually if that never resolves it.",
 						restored, total, total - restored);
 				} else {
-					ImGuiMCP::Text("Last save load: restored %zu of %zu previously-registered container(s).",
+					ImGuiMCP::TextWrapped("Last save load: restored %zu of %zu previously-registered container(s).",
 						restored, total);
 				}
 			}
 			// Retry unresolved references from nearby loaded cells before rebuilding the view.
 			if (const auto unresolved = LogisticsModule::GetContainerRegistry().UnresolvedCount(); unresolved > 0) {
-				ImGuiMCP::TextColored(ImGuiMCP::ImVec4(1.0f, 0.6f, 0.2f, 1.0f),
+				WorkshopUI::Warning(ImGuiMCP::ImVec4(1.0f, 0.6f, 0.2f, 1.0f),
 					"%zu previously-registered container(s) not found nearby yet - get within the deposit "
 					"radius and press Refresh (Crafting/Alchemy tab) to retry, or aim and press the hotkey "
 					"above to register again.",
@@ -1411,7 +1418,9 @@ namespace DwemerLogistics::Core::UIModule
 
 			ImGuiMCP::Separator();
 			ImGuiMCP::Text("Safety");
-			changed |= ImGuiMCP::InputScalar("Max items per batch operation", ImGuiMCP::ImGuiDataType_U32,
+			ImGuiMCP::TextWrapped("Max items per batch operation");
+			ImGuiMCP::SetNextItemWidth(-1.0f);
+			changed |= ImGuiMCP::InputScalar("##Max items per batch operation", ImGuiMCP::ImGuiDataType_U32,
 				&config.safety.maxItemsPerOperation);
 
 			ImGuiMCP::Separator();
@@ -1432,6 +1441,7 @@ namespace DwemerLogistics::Core::UIModule
 				changed = true;
 			}
 
+			}
 			if (changed) {
 				Engine::ClampToSafeRanges(config);
 				CraftingModule::GetCraftExecutor().SetSecondsPerUnit(config.craftingQueue.secondsPerUnit);
@@ -1441,6 +1451,15 @@ namespace DwemerLogistics::Core::UIModule
 				LogisticsModule::GetAlchemyCraftExecutor().SetSecondsPerUnit(config.craftingQueue.secondsPerUnit);
 				Log::ApplyConfiguredLevel(config.logLevel);
 			}
+			ImGuiMCP::Separator();
+			if (WorkshopUI::PrimaryButton("Save")) {
+				if (AppConfig::SaveToFile()) {
+					spdlog::info("UIModule: settings saved to config/DwemerLogistics.toml.");
+				} else {
+					spdlog::error("UIModule: failed to save settings - see previous log line for the reason.");
+				}
+			}
+
 		}
 
 		// Fixed compartment capacities are 500 and 1000 weight units; tiers differ deliberately.
@@ -1466,6 +1485,7 @@ namespace DwemerLogistics::Core::UIModule
 		// combat never interrupts the player.
 		void RenderAutomatonSection()
 		{
+			WorkshopUI::Section("Summoned companion");
 			ImGuiMCP::Text("Dwemer Logistic (%s)", AutomatonTierLabel(g_automatonTier));
 			ImGuiMCP::Separator();
 
@@ -1474,6 +1494,8 @@ namespace DwemerLogistics::Core::UIModule
 			const auto& config = AppConfig::Get();
 
 			if (g_automatonTier != EngineBound::AutomatonTier::kTier3) {
+				WorkshopUI::Columns columns("automaton-columns"); columns.Next();
+				WorkshopUI::Section("Nearby containers", "Organize into registered destinations within local range.");
 				const float maxWeight = g_automatonTier == EngineBound::AutomatonTier::kTier1
 					? kTier1CompartmentMaxWeight
 					: kTier2CompartmentMaxWeight;
@@ -1483,7 +1505,7 @@ namespace DwemerLogistics::Core::UIModule
 				const bool hasContainerNearby = EngineBound::DepositAction::AnyContainerInRange(
 					LogisticsModule::GetContainerRegistry(), config.containerRouting.depositRadius);
 				if (hasContainerNearby) {
-					if (ImGuiMCP::Button("Organize my inventory")) {
+					if (WorkshopUI::PrimaryButton("Organize my inventory")) {
 						g_automatonActionMessage = EngineBound::DepositAction::RunProximityDeposit(
 							LogisticsModule::GetContainerRegistry(), config.containerRouting.depositRadius,
 							config.containerRouting.moveGold, config.safety.maxItemsPerOperation);
@@ -1495,7 +1517,8 @@ namespace DwemerLogistics::Core::UIModule
 					// "nothing to do, here's why" message in this project.
 					ImGuiMCP::TextDisabled("No containers configured nearby.");
 				}
-				ImGuiMCP::SameLine();
+				columns.Next();
+				WorkshopUI::Section("Personal compartment", "Open the vanilla container menu to deposit or withdraw items.");
 				// + re-fix : opens the real vanilla container swap
 				// menu (AutomatonStash::OpenCompartmentMenu) instead of a
 				// custom take-only list - the player moves items in BOTH
@@ -1508,10 +1531,13 @@ namespace DwemerLogistics::Core::UIModule
 				}
 				ImGuiMCP::Text("Compartment: %.0f / %.0f weight", stash.CurrentWeight(), maxWeight);
 			} else {
+				WorkshopUI::Section("Global distribution");
 				ImGuiMCP::TextWrapped(
 					"Distributes your eligible inventory across every container you have marked "
 					"\"Available globally\", wherever you are.");
-				if (ImGuiMCP::Button("Organize my inventory")) {
+				ImGuiMCP::TextWrapped("Global destinations must still accept each item through their rules or contents. "
+					"Router forwarding is a separate action for direct deposits.");
+				if (WorkshopUI::PrimaryButton("Organize my inventory")) {
 					g_automatonActionMessage = EngineBound::DepositAction::RunGlobalDeposit(
 						LogisticsModule::GetContainerRegistry(), config.containerRouting.moveGold,
 						config.safety.maxItemsPerOperation);
@@ -1526,56 +1552,37 @@ namespace DwemerLogistics::Core::UIModule
 
 		void __stdcall RenderWindow()
 		{
-			auto viewport = ImGuiMCP::GetMainViewport();
-			ImGuiMCP::SetNextWindowSize(ImGuiMCP::ImVec2(viewport->Size.x * 0.4f, viewport->Size.y * 0.6f),
-				ImGuiMCP::ImGuiCond_FirstUseEver);
-			// nullptr, not &g_window->IsOpen: IsOpen is std::atomic<bool>, not
-			// the plain bool* Begin's built-in titlebar close button needs -
-			// same pattern the framework's own v3 changelog example uses
-			// (close via an explicit button that sets IsOpen = false).
-			ImGuiMCP::Begin("Dwemer Logistics##DwemerLogisticsMainWindow", nullptr);
+			WorkshopUI::Theme theme;
+			auto* viewport = ImGuiMCP::GetMainViewport();
+			if (!viewport) return;
+			const auto work = viewport->WorkSize.x > 0 && viewport->WorkSize.y > 0 ? viewport->WorkSize : viewport->Size;
+			const auto bounds = Engine::WorkshopBounds(work.x, work.y, WorkshopUI::Em());
+			ImGuiMCP::SetNextWindowSizeConstraints(ImGuiMCP::ImVec2(bounds.minWidth, bounds.minHeight),
+				ImGuiMCP::ImVec2(bounds.maxWidth, bounds.maxHeight));
+			ImGuiMCP::SetNextWindowSize(ImGuiMCP::ImVec2(bounds.width, bounds.height), ImGuiMCP::ImGuiCond_FirstUseEver);
+			ImGuiMCP::SetNextWindowPos(ImGuiMCP::ImVec2(viewport->WorkPos.x + work.x * 0.5f,
+				viewport->WorkPos.y + work.y * 0.5f), ImGuiMCP::ImGuiCond_FirstUseEver, ImGuiMCP::ImVec2(0.5f, 0.5f));
+			ImGuiMCP::SetNextWindowBgAlpha(1.0f);
+			WorkshopUI::Window window("Dwemer Logistics##DwemerLogisticsWorkshopWindow");
+			if (!window.Visible()) return;
 			g_panelFocusedThisFrame = ImGuiMCP::IsWindowFocused(ImGuiMCP::ImGuiFocusedFlags_RootAndChildWindows);
-
+			const bool stationHeader = g_mode == PanelMode::kStationView;
+			bool applyRequested = false;
 			if (ImGuiMCP::Button("Close")) {
 				g_window->IsOpen = false;
-				if (g_mode == PanelMode::kContainerConfig) {
-					DiscardContainerEdits();
-				}
+				if (g_mode == PanelMode::kContainerConfig) DiscardContainerEdits();
 				CancelHotkeyCapture();
-				ImGuiMCP::End();
 				return;
 			}
-			ImGuiMCP::SameLine();
-			if (g_mode == PanelMode::kSettings) {
-				if (ImGuiMCP::Button("Back")) {
-					g_mode = PanelMode::kStationView;
-					CancelHotkeyCapture();
-				}
-			} else if (g_mode == PanelMode::kContainerConfig) {
-				if (ImGuiMCP::Button("Back")) {
-					DiscardContainerEdits();
-				}
-			} else if (g_mode == PanelMode::kAutomaton) {
-				if (ImGuiMCP::Button("Back")) {
-					g_mode = PanelMode::kStationView;
-					g_automatonActionMessage.clear();
-				}
-			} else {
-				if (ImGuiMCP::Button("Settings")) {
+			if (g_mode == PanelMode::kContainerConfig) {
+				applyRequested = WorkshopUI::HeaderButton("Apply", true);
+			} else if (g_mode == PanelMode::kStationView) {
+				if (WorkshopUI::HeaderButton("Settings")) {
 					g_mode = PanelMode::kSettings;
 				}
 			}
-			ImGuiMCP::Separator();
-
-			if (g_mode == PanelMode::kSettings) {
-				g_renderingSettings = SettingsSurface::kPanel;
-				RenderSettingsSection();
-				g_renderingSettings = SettingsSurface::kNone;
-			} else if (g_mode == PanelMode::kContainerConfig) {
-				RenderContainerConfigSection();
-			} else if (g_mode == PanelMode::kAutomaton) {
-				RenderAutomatonSection();
-			} else {
+			StationSnapshot station;
+			if (g_mode == PanelMode::kStationView) {
 				// See g_cachedStation for why distance invalidates the occupied-station cache.
 				const auto live = ResolveCurrentStation();
 				auto* player = RE::PlayerCharacter::GetSingleton();
@@ -1592,14 +1599,43 @@ namespace DwemerLogistics::Core::UIModule
 					// tab kept showing forever, see g_cachedStation comment).
 					g_cachedStation = StationSnapshot{};
 				}
-				const auto& station = live.kind != StationView::kNone ? live : g_cachedStation;
+				station = live.kind != StationView::kNone ? live : g_cachedStation;
+			}
+			// A header click lives only in this frame and the active station section.
+			const bool refreshRequested = stationHeader && g_mode == PanelMode::kStationView &&
+				(station.kind == StationView::kAlchemy ||
+					(station.kind == StationView::kCrafting && station.craftingKeyword)) &&
+				WorkshopUI::HeaderButton("Refresh");
+			const char* context = g_mode == PanelMode::kSettings ? "Settings" :
+				g_mode == PanelMode::kContainerConfig ? "Container configuration" :
+				g_mode == PanelMode::kAutomaton ? "Automaton" :
+				station.kind == StationView::kCrafting ? "Crafting" : station.kind == StationView::kAlchemy ? "Alchemy" : "Workshop";
+			if (g_mode == PanelMode::kStationView && station.kind == StationView::kCrafting && station.craftingKeyword) {
+				ImGuiMCP::TextWrapped("Crafting Station: %s", station.craftingKeyword->GetFormEditorID());
+			} else ImGuiMCP::TextWrapped("%s", context);
+			const bool containerView = g_mode == PanelMode::kContainerConfig;
+			// Post-field Apply updates this header feedback on the next frame.
+			if (containerView && !g_configFormMessage.empty()) ImGuiMCP::TextWrapped("%s", g_configFormMessage.c_str());
+			ImGuiMCP::Separator();
+			{
+				const float footer = containerView ? 0.0f : WorkshopUI::Em() * 1.8f;
+				WorkshopUI::Region body("workshop-content", ImGuiMCP::GetContentRegionAvail().y - footer, false);
+			if (g_mode == PanelMode::kSettings) {
+				g_renderingSettings = SettingsSurface::kPanel;
+				RenderSettingsSection();
+				g_renderingSettings = SettingsSurface::kNone;
+			} else if (g_mode == PanelMode::kContainerConfig) {
+				RenderContainerConfigSection();
+			} else if (g_mode == PanelMode::kAutomaton) {
+				RenderAutomatonSection();
+			} else {
 
 				switch (station.kind) {
 				case StationView::kCrafting:
-					RenderCraftingSection(station.craftingKeyword);
+					RenderCraftingSection(station.craftingKeyword, refreshRequested);
 					break;
 				case StationView::kAlchemy:
-					RenderAlchemySection();
+					RenderAlchemySection(refreshRequested);
 					break;
 				case StationView::kNone:
 				default:
@@ -1608,7 +1644,13 @@ namespace DwemerLogistics::Core::UIModule
 				}
 			}
 
-			ImGuiMCP::End();
+			}
+			// InputText/InputScalar must commit the last edit before copying the candidate.
+			if (applyRequested && g_mode == PanelMode::kContainerConfig) ApplyContainerEdits();
+			if (!containerView) {
+				ImGuiMCP::Separator();
+				ImGuiMCP::TextDisabled("Dwemer Logistics - Workshop");
+			}
 		}
 
 		// polls for a pending automaton activation
@@ -1659,6 +1701,9 @@ namespace DwemerLogistics::Core::UIModule
 
 		void __stdcall RenderFrameworkSettings()
 		{
+			WorkshopUI::Theme theme;
+			WorkshopUI::Region body("workshop-framework-settings",
+				(std::max)(WorkshopUI::Em() * 12.0f, ImGuiMCP::GetContentRegionAvail().y), false);
 			g_renderingSettings = SettingsSurface::kFramework;
 			RenderSettingsSection();
 			g_renderingSettings = SettingsSurface::kNone;
@@ -1767,7 +1812,7 @@ namespace DwemerLogistics::Core::UIModule
 				spdlog::info("UIModule: hotkey_configure_container - {}", result.message);
 				// (player feedback): registering a
 				// container used to silently require the player to know to
-				// click "Refresh available materials" afterward - rebuild
+				// click "Refresh" afterward - rebuild
 				// right away instead, same radius the panel's own Refresh
 				// button already uses.
 				LogisticsModule::RebuildVirtualInventory(AppConfig::Get().containerRouting.depositRadius);
@@ -1850,6 +1895,11 @@ namespace DwemerLogistics::Core::UIModule
 		if (!SKSEMenuFramework::IsInstalled()) {
 			spdlog::warn("UIModule: SKSE Menu Framework not installed - crafting/alchemy panel will not be "
 						 "available this session.");
+			return;
+		}
+
+		if (!WorkshopUI::HasRequiredExports()) {
+			spdlog::error("UIModule: required Workshop drawing exports are missing from SKSE Menu Framework.");
 			return;
 		}
 

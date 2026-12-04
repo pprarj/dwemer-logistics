@@ -1,6 +1,6 @@
 {
     "name": "dwemer-logistics",
-    "version-string": "1.1.0",
+    "version-string": "1.2.0",
     "description": "Dwemer Logistics - crafting queue and container logistics SKSE plugin",
     "builtin-baseline": "ee12231b20c95013c6638d845d04c91559a1d1ff",
     "dependencies": [

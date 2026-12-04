@@ -5,7 +5,7 @@ cmake_minimum_required(VERSION 3.21)
 # Pure rules/tests and engine-bound DLL use separate targets.
 project(
     DwemerLogistics
-    VERSION 1.1.0
+    VERSION 1.2.0
     LANGUAGES CXX
 )
 
@@ -50,6 +50,7 @@ add_executable(DwemerLogisticsTests
     tests/test_cosave_dispatch.cpp
     tests/test_hotkey_context.cpp
     tests/test_container_name.cpp
+    tests/test_panel_layout.cpp
 )
 target_link_libraries(DwemerLogisticsTests PRIVATE DwemerLogisticsEngine)
 target_compile_features(DwemerLogisticsTests PRIVATE cxx_std_23)

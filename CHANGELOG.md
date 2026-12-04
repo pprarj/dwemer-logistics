@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.2.0
+
+### CHANGES
+
+- [Panel] Workshop styling brings an opaque charcoal background, brass accents, grouped sections and scrollable lists. Columns stack when the window is narrow. Header buttons stay above the lists and wrap when needed. Use Close to leave a screen; Back buttons have been removed.
+- [Crafting] Select a recipe from the searchable list to see its materials, availability and quantity beside the queue. Alchemy keeps its free selection and known-effect filters, with the selected two to four ingredients shown together.
+- [Containers] Receiving rules and distribution options have separate sections. Priority and reference details are under Advanced. Apply is highlighted beside Close in the header; Close discards unapplied changes.
+- [Settings] Hotkeys, crafting and logistics are grouped. Diagnostics and safety can be expanded when needed. Changes still apply immediately, and Save persists them.
+
 ## v1.1.0
 
 ### NEW FEATURES

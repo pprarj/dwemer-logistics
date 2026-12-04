@@ -4,6 +4,8 @@ Automated crafting and container logistics for Skyrim Special Edition and Annive
 
 Author: Awrawra
 
+The Workshop interface uses a charcoal background and brass accents, with grouped controls and scrollable lists. Crafting, alchemy, container rules, automaton actions and Settings keep their contextual access. The window fits the available screen area, and its columns stack at narrower widths.
+
 ## What it does
 
 Queue items at a forge, smelter, tanning rack or cooking pot, or queue potions and poisons in the alchemy panel. The panel consumes materials from your inventory and registered containers without moving them into your inventory first. Enchanting and tempering are outside the crafting queue.
@@ -18,7 +20,7 @@ Three tiers of summoned Dwemer automatons provide storage and remote sorting. Th
 
 The default keyboard shortcuts are H to open the panel, I to configure the container under the crosshair, and O to deposit by proximity. Change them in the panel's Settings or its Settings entry in the SKSE Menu Framework Mod Control Panel. Modifier combinations are supported.
 
-Apply saves changes in a container form. Close discards unapplied changes and closes the panel; Back discards them and returns to the main view. Restore default name prepares the container's original name for the next Apply.
+Use Close in the header to leave a screen. In a container form, Apply is beside Close and saves your changes; Close discards unapplied changes and closes the panel. Restore default name prepares the container's original name for the next Apply. Crafting and alchemy keep Settings and Refresh in the header, above the scrolling lists.
 
 The panel hotkey also opens Dwemer Logistics from a vanilla crafting station. Shortcuts respect other menus and text fields, including container name entry.
 
@@ -32,7 +34,7 @@ The panel hotkey also opens Dwemer Logistics from a vanilla crafting station. Sh
 
 Install the archive with your mod manager and enable DwemerLogistics.esl. The archive contains the ESL, the SKSE plugin DLL, its default TOML configuration, and license and third-party notice texts. Launch the game through SKSE.
 
-When updating from 1.0.0, replace the mod files and keep your existing DwemerLogistics.toml if you have customized it. Your save and registered containers do not need a reset. Container names can be edited after updating.
+When updating from an earlier version, replace the mod files and keep your existing DwemerLogistics.toml if you have customized it. Your save and registered containers do not need a reset. Container names can be edited after updating.
 
 ## Compatibility
 
