@@ -20,7 +20,7 @@ Three tiers of summoned Dwemer automatons provide storage and remote sorting. Th
 
 Version 1.3.0 adds external container presets, FormList membership filters and visual ALL/ANY groups. In Settings, inspect preset status, configure registered destinations or preview and confirm a reapplication. Saved player settings take precedence over external defaults.
 
-See [the preset schema and examples](PRESETS.md) for file placement, reference identity, nested filters and the LOTD leather-storage example. Both mode still accepts rule OR existing contents; exclusions take precedence.
+See [the preset schema and examples](PRESETS.txt) for file placement, reference identity, nested filters and the LOTD leather-storage example. Both mode still accepts rule OR existing contents; exclusions take precedence.
 
 ## Controls
 
