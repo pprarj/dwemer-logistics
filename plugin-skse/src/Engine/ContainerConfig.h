@@ -7,29 +7,38 @@
 #pragma once
 
 #include "ItemRef.h"
+#include "InventoryType.h"
 
 #include <cstdint>
+#include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace DwemerLogistics::Engine
 {
+	using FormListMatcher = std::function<std::optional<bool>(const ItemRef&, const ItemRef&)>;
 	struct MatchRule
 	{
 		enum class Kind
 		{
 			FormIdentity,  // matches a specific resolved form (ItemRef identity)
 			Keyword,       // matches any item carrying this keyword
-			FormType       // matches any item of this form type
+			FormType,      // matches any item of this form type
+			FormList,
+			All,
+			Any
 		};
 
 		Kind kind = Kind::Keyword;
 		ItemRef formIdentity;  // used when kind == FormIdentity
 		std::string keyword;   // used when kind == Keyword
 		std::string formType;  // used when kind == FormType
+		std::vector<MatchRule> children;  // All / Any only
 
-		bool Matches(const ItemRef& item) const
+		bool Matches(const ItemRef& item, const FormListMatcher& lists = {}, unsigned depth = 0, bool exclusion = false) const
 		{
+			if (depth > 8) return exclusion;
 			switch (kind) {
 			case Kind::FormIdentity:
 				return formIdentity == item;
@@ -41,20 +50,41 @@ namespace DwemerLogistics::Engine
 				}
 				return false;
 			case Kind::FormType:
-				return formType == item.formType;
+				return !InventoryTypeSignature(formType).empty() &&
+					InventoryTypeSignature(formType) == InventoryTypeSignature(item.formType);
+			case Kind::FormList:
+				return lists ? lists(formIdentity, item).value_or(exclusion) : exclusion;
+			case Kind::All:
+			case Kind::Any:
+				if (children.empty()) return false;
+				for (const auto& child : children) {
+					const bool matched = child.Matches(item, lists, depth + 1, exclusion);
+					if (kind == Kind::All && !matched) return false;
+					if (kind == Kind::Any && matched) return true;
+				}
+				return kind == Kind::All;
 			}
 			return false;
 		}
 	};
 
-	inline bool AnyRuleMatches(const std::vector<MatchRule>& rules, const ItemRef& item)
+	inline bool AnyRuleMatches(const std::vector<MatchRule>& rules, const ItemRef& item, const FormListMatcher& lists = {}, bool exclusion = false)
 	{
 		for (const auto& rule : rules) {
-			if (rule.Matches(item)) {
+			if (rule.Matches(item, lists, 0, exclusion)) {
 				return true;
 			}
 		}
 		return false;
+	}
+
+	inline bool RulesEvaluable(const std::vector<MatchRule>& rules, const FormListMatcher& lists)
+	{
+		for (const auto& rule : rules) {
+			if (rule.kind == MatchRule::Kind::FormList && (!lists || !lists(rule.formIdentity, ItemRef{}).has_value())) return false;
+			if (!RulesEvaluable(rule.children, lists)) return false;
+		}
+		return true;
 	}
 
 	enum class ContainerMode
@@ -93,6 +123,7 @@ namespace DwemerLogistics::Engine
 		// an item back and forth) is not covered by a static graph and is
 		// flagged in instead of silently ignored.
 		std::uint32_t routerFallbackFormID = 0;
+		ItemRef routerFallbackIdentity;
 
 		// opt-in for the Tier 3 automaton's global
 		// distribution ("distribuicao remota" - the mod's core feature,
@@ -103,6 +134,11 @@ namespace DwemerLogistics::Engine
 		// manual hotkey and Tier 1/2 automaton stash never do, by design
 		// (confirmed: global reach is a Tier 3-exclusive benefit).
 		bool globallyAvailable = false;
+
+		// Empty origin denotes a manually registered or legacy container. External
+		// defaults never replace any saved configuration without explicit approval.
+		std::string presetOrigin;
+		bool manualOverride = true;
 	};
 
 	// Per-decision context for one candidate container, evaluated fresh for
@@ -115,4 +151,12 @@ namespace DwemerLogistics::Engine
 		std::uint32_t currentQuantityOfItem = 0;
 		bool alreadyContainsItem = false;
 	};
+
+	inline bool AcceptsRouterFallback(const ContainerConfig& config, const ItemRef& item, const FormListMatcher& lists)
+	{
+		// Fallback is a catch-all, but exclusions and unavailable filters still
+		// protect the destination. It does not require the allow list to match.
+		return RulesEvaluable(config.rules, lists) && RulesEvaluable(config.blacklist, lists) &&
+			!AnyRuleMatches(config.blacklist, item, lists, true);
+	}
 }

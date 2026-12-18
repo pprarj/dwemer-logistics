@@ -10,6 +10,7 @@
 #include "ContainerInventory.h"
 #include "ContainerRegistry.h"
 #include "ItemRefFactory.h"
+#include "RuleEvaluation.h"
 
 #include "Engine/AmbiguityResolver.h"
 
@@ -78,7 +79,8 @@ namespace DwemerLogistics::EngineBound::DepositAction
 			float distance = 0.0f;
 		};
 		std::vector<CandidateContainer> containersInRange;
-		for (const auto& registered : a_registry.All()) {
+		const auto registeredContainers = a_registry.All();
+		for (const auto& registered : registeredContainers) {
 			auto* containerRef = RE::TESForm::LookupByID<RE::TESObjectREFR>(registered.formID);
 			if (!containerRef) {
 				continue;
@@ -95,6 +97,9 @@ namespace DwemerLogistics::EngineBound::DepositAction
 			return "no registered container within the deposit radius - nothing to do.";
 		}
 
+		std::vector<const Engine::ContainerConfig*> ruleConfigs;
+		for (const auto& c : containersInRange) ruleConfigs.push_back(c.config);
+		const auto listMatcher = BuildFormListMatcher(ruleConfigs);
 		std::uint32_t remainingBudget = a_maxItemsTotal;
 		std::size_t itemTypesMoved = 0;
 		std::size_t itemTypesSkippedBudget = 0;
@@ -141,7 +146,7 @@ namespace DwemerLogistics::EngineBound::DepositAction
 					candidates.push_back(candidate);
 				}
 
-				const auto decision = Engine::AmbiguityResolver::Resolve(item, candidates);
+				const auto decision = Engine::AmbiguityResolver::Resolve(item, candidates, listMatcher);
 				if (!decision.hasWinner) {
 					++itemTypesSkippedNoDestination;
 					notMovedDetail.push_back(std::format("{} x{} (no destination: {})", itemLabel, a_count, decision.reason));
@@ -215,7 +220,8 @@ namespace DwemerLogistics::EngineBound::DepositAction
 		if (!player) {
 			return false;
 		}
-		for (const auto& registered : a_registry.All()) {
+		const auto registeredContainers = a_registry.All();
+		for (const auto& registered : registeredContainers) {
 			auto* containerRef = RE::TESForm::LookupByID<RE::TESObjectREFR>(registered.formID);
 			if (!containerRef) {
 				continue;
@@ -249,10 +255,14 @@ namespace DwemerLogistics::EngineBound::DepositAction
 			float distance = 0.0f;
 		};
 		std::vector<CandidateContainer> globalContainers;
-		for (const auto& registered : a_registry.All()) {
+		const auto registeredContainers = a_registry.All();
+		std::size_t diagnosticCandidates = 0;
+		for (const auto& registered : registeredContainers) {
 			if (!registered.config.globallyAvailable) {
 				continue;
 			}
+			if (diagnosticCandidates++ < 32) spdlog::info("DepositAction (global): candidate {:#010x} name='{}' global={} mode={} allow={} exclude={}",
+				registered.formID, registered.config.displayName, registered.config.globallyAvailable, static_cast<int>(registered.config.mode), registered.config.rules.size(), registered.config.blacklist.size());
 			auto* containerRef = RE::TESForm::LookupByID<RE::TESObjectREFR>(registered.formID);
 			if (!containerRef) {
 				continue;
@@ -270,6 +280,9 @@ namespace DwemerLogistics::EngineBound::DepositAction
 			return "no container tagged \"available globally\" - nothing to do.";
 		}
 
+		std::vector<const Engine::ContainerConfig*> ruleConfigs;
+		for (const auto& c : globalContainers) ruleConfigs.push_back(c.config);
+		const auto listMatcher = BuildFormListMatcher(ruleConfigs);
 		std::uint32_t remainingBudget = a_maxItemsTotal;
 		std::size_t itemTypesMoved = 0;
 		std::size_t itemTypesSkippedBudget = 0;
@@ -310,10 +323,10 @@ namespace DwemerLogistics::EngineBound::DepositAction
 					candidates.push_back(candidate);
 				}
 
-				const auto decision = Engine::AmbiguityResolver::Resolve(item, candidates);
+				const auto decision = Engine::AmbiguityResolver::Resolve(item, candidates, listMatcher);
 				if (!decision.hasWinner) {
 					++itemTypesSkippedNoDestination;
-					notMovedDetail.push_back(std::format("{} x{} (no destination: {})", itemLabel, a_count, decision.reason));
+					notMovedDetail.push_back(std::format("{} x{} type={} (no destination: {})", itemLabel, a_count, item.formType, decision.reason));
 					return;
 				}
 

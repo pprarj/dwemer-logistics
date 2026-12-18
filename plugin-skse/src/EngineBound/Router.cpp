@@ -5,6 +5,7 @@
 // Guard reentrancy, preserve quest items, and use fallback only when no destination matches.
 
 #include "Router.h"
+#include "RuleEvaluation.h"
 
 #include "CellProximity.h"
 #include "ContainerInventory.h"
@@ -136,7 +137,8 @@ namespace DwemerLogistics::EngineBound
 		std::vector<Engine::ContainerCandidate> candidates;
 		std::unordered_map<std::uint32_t, RE::TESObjectREFR*> candidateRefs;
 
-		for (const auto& registered : m_registry->All()) {
+		const auto registeredContainers = m_registry->All();
+		for (const auto& registered : registeredContainers) {
 			if (registered.formID == a_routerFormID) {
 				continue;  // a router forwards to OTHER containers, never to itself
 			}
@@ -158,16 +160,26 @@ namespace DwemerLogistics::EngineBound
 			candidateRefs.emplace(registered.formID, candidateRef);
 		}
 
-		const auto decision = Engine::AmbiguityResolver::Resolve(item, candidates);
+		std::vector<const Engine::ContainerConfig*> ruleConfigs;
+		for (const auto& candidate : candidates) ruleConfigs.push_back(candidate.config);
+		const auto listMatcher = BuildFormListMatcher(ruleConfigs);
+		const auto decision = Engine::AmbiguityResolver::Resolve(item, candidates, listMatcher);
 
-		const auto routerConfig = m_registry->ConfigFor(a_routerFormID);
-		const auto fallbackFormID = routerConfig ? routerConfig->routerFallbackFormID : 0;
+		const auto routerEntry = std::find_if(registeredContainers.begin(), registeredContainers.end(),
+			[&](const auto& c) { return c.formID == a_routerFormID; });
+		const auto fallbackFormID = routerEntry != registeredContainers.end() ? routerEntry->config.routerFallbackFormID : 0;
 
 		RE::TESObjectREFR* destination = nullptr;
 		if (decision.hasWinner) {
 			const auto refIt = candidateRefs.find(decision.winnerFormID);
 			destination = refIt != candidateRefs.end() ? refIt->second : nullptr;
 		} else if (fallbackFormID != 0) {
+			const auto fallbackEntry = std::find_if(registeredContainers.begin(), registeredContainers.end(),
+				[&](const auto& c) { return c.formID == fallbackFormID; });
+			if (fallbackEntry == registeredContainers.end() || !Engine::AcceptsRouterFallback(fallbackEntry->config, item, listMatcher)) {
+				spdlog::info("Router: fallback {:#010x} unavailable or excluded item {:#010x}; item stays in router", fallbackFormID, a_baseObjFormID);
+				return;
+			}
 			destination = RE::TESForm::LookupByID<RE::TESObjectREFR>(fallbackFormID);
 			if (!destination) {
 				spdlog::warn("Router: configured fallback {:#010x} for router {:#010x} could not be resolved - "

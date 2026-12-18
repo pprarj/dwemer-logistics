@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (c) 2026 Awrawra
+# Static leather-storage reference from the LOTD 6.10.0 package.
+# See PRESETS.md before enabling this example. This is an optional preset.
+schema = 1
+
+[[containers]]
+target = { plugin = "LegacyoftheDragonborn.esm", form = 0x614C07 }
+name = "LOTD leather storage"
+mode = "rules"
+priority = 0
+router = false
+global = true
+allow = [{ kind = "list", form = { plugin = "LegacyoftheDragonborn.esm", form = 0x120EDA } }]
+exclude = []

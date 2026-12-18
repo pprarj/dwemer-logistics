@@ -16,6 +16,12 @@ Use the proximity deposit hotkey to sort eligible items into nearby registered c
 
 Three tiers of summoned Dwemer automatons provide storage and remote sorting. The Apprentice spider and Adept sphere have personal compartments. The Expert centurion distributes eligible items to containers marked Available globally. Mark the final destination containers as global and click Apply; the centurion uses their rules and contents to find destinations. A container's Router option controls items deposited directly into it.
 
+## Container presets and filters
+
+Version 1.3.0 adds external container presets, FormList membership filters and visual ALL/ANY groups. In Settings, inspect preset status, configure registered destinations or preview and confirm a reapplication. Saved player settings take precedence over external defaults.
+
+See [the preset schema and examples](PRESETS.md) for file placement, reference identity, nested filters and the LOTD leather-storage example. Both mode still accepts rule OR existing contents; exclusions take precedence.
+
 ## Controls
 
 The default keyboard shortcuts are H to open the panel, I to configure the container under the crosshair, and O to deposit by proximity. Change them in the panel's Settings or its Settings entry in the SKSE Menu Framework Mod Control Panel. Modifier combinations are supported.
@@ -32,13 +38,13 @@ The panel hotkey also opens Dwemer Logistics from a vanilla crafting station. Sh
 
 ## Installation and updates
 
-Install the archive with your mod manager and enable DwemerLogistics.esl. The archive contains the ESL, the SKSE plugin DLL, its default TOML configuration, and license and third-party notice texts. Launch the game through SKSE.
+Install the archive with your mod manager and enable DwemerLogistics.esl. The archive contains the ESL, the SKSE plugin DLL, its default TOML configuration, license and third-party notice texts, the preset guide, and an inactive LOTD leather-storage example. Launch the game through SKSE.
 
-When updating from an earlier version, replace the mod files and keep your existing DwemerLogistics.toml if you have customized it. Your save and registered containers do not need a reset. Container names can be edited after updating.
+The container data format changes in 1.3.0. After saving with this version, older DLLs cannot read that container configuration. Keep an earlier game save and its matching SKSE co-save if you intend to downgrade. Preset files and your general DwemerLogistics.toml are separate.
 
 ## Compatibility
 
-This release keeps the Skyrim SE/AE support from 1.0.0, including 1.6.1170 and 1.7.104. VR is unsupported. Crafting overhaul recipes still depend on their requirements and conditions; no new overhaul compatibility is claimed for this update.
+The DLL targets Skyrim SE/AE, including 1.6.1170 and 1.7.104. VR is unsupported. Crafting overhaul recipes still depend on their requirements and conditions; no new overhaul compatibility is claimed for this update.
 
 ## Known issues
 

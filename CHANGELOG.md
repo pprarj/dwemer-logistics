@@ -1,5 +1,26 @@
 # Changelog
 
+## v1.3.0
+
+### NEW FEATURES
+
+- External container presets with saved-player precedence, per-file status, configuration access from Settings, and preview/confirmation before reapplication.
+- FormList item filters and visual ALL/ANY rule groups. Separate rules remain OR; Both remains rule OR contents, with exclusions first. Destinations with an unavailable list wait until it can be evaluated.
+
+### CHANGES
+
+- Full-width rule workspace with nested group targets and a compact Add form.
+- Visible General, Containers and Presets tabs in the panel and separate Settings, Containers and Presets entries in the Mod Control Panel; searchable, sorted destinations with Configure beside the name and bounded scrolling lists.
+
+### FIXES
+
+- Form type rules match native signatures, including Ingredient, while retaining saved and preset type names.
+- Remembered unresolved destinations retain their configurations when saved again. Router fallbacks honor exclusions.
+
+### UPDATING
+
+- The new container save format requires an earlier game save and its matching SKSE co-save when downgrading.
+
 ## v1.2.0
 
 ### CHANGES

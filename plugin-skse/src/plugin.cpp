@@ -37,7 +37,7 @@ namespace
 			// UIModule reads both modules' singletons every render, so it
 			// must be initialized last.
 			DwemerLogistics::Core::UIModule::OnDataLoaded();
-		} else if (a_msg->type == SKSE::MessagingInterface::kPostLoadGame) {
+		} else if ((a_msg->type == SKSE::MessagingInterface::kPostLoadGame || a_msg->type == SKSE::MessagingInterface::kNewGame)) {
 			// The post-load message retries unresolved references; synchronous co-save
 			// restoration remains the primary path.
 			DwemerLogistics::Core::LogisticsModule::OnPostLoadGame();

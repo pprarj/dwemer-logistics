@@ -12,6 +12,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -72,6 +73,8 @@ namespace DwemerLogistics::EngineBound
 		// (whatever it was at save time) and gets overwritten once
 		// Register/SetConfig run against the newly-resolved container.
 		Engine::ContainerConfig config;
+		std::uint32_t localFormID = 0;
+		std::string reason;
 	};
 
 	class ContainerRegistry
@@ -85,7 +88,7 @@ namespace DwemerLogistics::EngineBound
 		bool Unregister(std::uint32_t a_formID);
 		bool IsRegistered(std::uint32_t a_formID) const;
 
-		const std::vector<RegisteredContainer>& All() const { return m_containers; }
+		std::vector<RegisteredContainer> All() const { std::scoped_lock lock(m_mutex); return m_containers; }
 
 		// Current ContainerConfig for a registered container (CONTENT_MATCH/
 		// priority 0/not-a-router until SetConfig overrides it).
@@ -98,7 +101,9 @@ namespace DwemerLogistics::EngineBound
 		// close a cycle among router fallback edges (: reject at
 		// configuration time, not at routing time). a_config.containerFormID
 		// is overwritten with a_formID regardless of what the caller passed.
-		bool SetConfig(std::uint32_t a_formID, Engine::ContainerConfig a_config);
+		bool SetConfig(std::uint32_t a_formID, Engine::ContainerConfig a_config, bool a_manual = true);
+		bool ApplyPresetConfigs(const std::vector<Engine::ContainerConfig>& configs);
+		void RetryRemembered();
 
 		// writes {formID, editorID, pluginName} for every
 		// registered container to the SKSE co-save.
@@ -106,10 +111,10 @@ namespace DwemerLogistics::EngineBound
 
 		// Record the callback result even when zero containers were written.
 			// says nothing about a save from a previous process.
-		std::optional<std::size_t> LastSaveCount() const { return m_lastSaveCount; }
+		std::optional<std::size_t> LastSaveCount() const { std::scoped_lock lock(m_mutex); return m_lastSaveCount; }
 
 		// Record write success separately from count: zero entries can still save successfully.
-		std::optional<bool> LastSaveWroteToRecord() const { return m_lastSaveWroteToRecord; }
+		std::optional<bool> LastSaveWroteToRecord() const { std::scoped_lock lock(m_mutex); return m_lastSaveWroteToRecord; }
 
 		// reads {formID, editorID, pluginName} for every
 		// registered container back from the SKSE co-save and resolves each
@@ -165,7 +170,8 @@ namespace DwemerLogistics::EngineBound
 		// (co-save had them, LookupByID/LookupByEditorID + at least one
 		// TryRelocateUnresolved pass have not found them yet). Exposed for
 		// the Settings UI (diagnostic).
-		std::size_t UnresolvedCount() const { return m_unresolvedRemembered.size(); }
+		std::size_t UnresolvedCount() const { std::scoped_lock lock(m_mutex); return m_unresolvedRemembered.size(); }
+		std::vector<PendingRestoreEntry> Unresolved() const { std::scoped_lock lock(m_mutex); return m_unresolvedRemembered; }
 
 		// Resets to empty - called on SKSE's revert callback (new game, or
 		// right before a different save is loaded) so state from a
@@ -183,9 +189,11 @@ namespace DwemerLogistics::EngineBound
 		// happened yet - the two are indistinguishable from here, which is
 		// fine, both mean "nothing to report"). Exposed so the Settings UI
 		// can show this without needing the raw log file.
-		std::optional<std::pair<std::size_t, std::size_t>> LastLoadResult() const { return m_lastLoadResult; }
+		std::optional<std::pair<std::size_t, std::size_t>> LastLoadResult() const { std::scoped_lock lock(m_mutex); return m_lastLoadResult; }
 
 	private:
+		void RelinkFallbacks();
+		mutable std::recursive_mutex m_mutex;
 		std::vector<RegisteredContainer> m_containers;
 		Engine::RouterGraph m_routerGraph;
 		std::vector<PendingRestoreEntry> m_pendingRestore;

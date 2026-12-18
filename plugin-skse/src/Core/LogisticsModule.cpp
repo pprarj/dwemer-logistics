@@ -5,6 +5,7 @@
 // Co-save records are dispatched from the single cursor in plugin.cpp.
 
 #include "LogisticsModule.h"
+#include "EngineBound/ContainerPresets.h"
 
 #include "AppConfig.h"
 #include "EngineBound/VirtualInventorySync.h"
@@ -28,6 +29,7 @@ namespace DwemerLogistics::Core::LogisticsModule
 
 	void OnDataLoaded()
 	{
+		EngineBound::ContainerPresets::Initialize(&g_containerRegistry);
 		g_router.Initialize(&g_containerRegistry);
 		// the alchemy queue reuses the same
 		// crafting_queue.seconds_per_unit interval Module A's CraftExecutor
@@ -99,11 +101,12 @@ namespace DwemerLogistics::Core::LogisticsModule
 	{
 		g_containerRegistry.ReadCoSaveRecord(a_intfc, a_version, a_length);
 	}
-	void OnLoadEnd() { g_containerRegistry.EndCoSaveLoad(); }
+	void OnLoadEnd() { g_containerRegistry.EndCoSaveLoad(); EngineBound::ContainerPresets::AfterRestore(); }
 	std::uint32_t CoSaveRecordType() { return EngineBound::ContainerRegistry::CoSaveRecordType(); }
 
 	void OnRevert()
 	{
+		EngineBound::ContainerPresets::Revert();
 		g_containerRegistry.Clear();
 		g_alchemyCraftExecutor.AbandonRetained();  //
 		// drop the cached virtual
@@ -124,5 +127,6 @@ namespace DwemerLogistics::Core::LogisticsModule
 		// anymore (see ContainerRegistry.h for why relying on it alone was
 		// the leading suspect for).
 		g_containerRegistry.ResolvePendingRestore();
+		EngineBound::ContainerPresets::AfterRestore();
 	}
 }

@@ -5,7 +5,7 @@ cmake_minimum_required(VERSION 3.21)
 # Pure rules/tests and engine-bound DLL use separate targets.
 project(
     DwemerLogistics
-    VERSION 1.2.0
+    VERSION 1.3.0
     LANGUAGES CXX
 )
 
@@ -18,7 +18,11 @@ configure_file(
     @ONLY
 )
 
+find_package(toml11 CONFIG REQUIRED)
+
 add_library(DwemerLogisticsEngine STATIC
+    src/Engine/ContainerPreset.cpp
+    src/Engine/ContainerSave.cpp
     src/Engine/CraftQueue.cpp
     src/Engine/SmithingXp.cpp
     src/Engine/AmbiguityResolver.cpp
@@ -31,12 +35,14 @@ add_library(DwemerLogisticsEngine STATIC
     src/Engine/StashCapacity.cpp
 )
 target_compile_features(DwemerLogisticsEngine PUBLIC cxx_std_23)
+target_link_libraries(DwemerLogisticsEngine PUBLIC toml11::toml11)
 target_include_directories(DwemerLogisticsEngine PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
 )
 
 add_executable(DwemerLogisticsTests
     tests/main.cpp
+    tests/test_container_presets.cpp
     tests/test_craft_queue.cpp
     tests/test_smithing_xp.cpp
     tests/test_ambiguity_resolver.cpp
@@ -68,8 +74,6 @@ include(extern/commonlibsse-ng/cmake/CommonLibSSE.cmake)
 
 find_package(safetyhook CONFIG REQUIRED)
 
-find_package(toml11 CONFIG REQUIRED)
-
 add_commonlibsse_plugin(
     ${PROJECT_NAME}
     AUTHOR "Awrawra"
@@ -89,6 +93,8 @@ add_commonlibsse_plugin(
         src/EngineBound/ContainerEligibility.cpp
         src/EngineBound/ContainerInventory.cpp
         src/EngineBound/ContainerRegistry.cpp
+        src/EngineBound/ContainerPresets.cpp
+        src/EngineBound/RuleEvaluation.cpp
         src/EngineBound/CellProximity.cpp
         src/EngineBound/Router.cpp
         src/EngineBound/VirtualInventorySync.cpp

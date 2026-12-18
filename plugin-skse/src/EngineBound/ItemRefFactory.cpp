@@ -4,6 +4,7 @@
 // Convert live game forms to portable item identities, preserving original plugin ownership.
 
 #include "ItemRefFactory.h"
+#include "Engine/ContainerSave.h"
 
 #include "RE/B/BGSKeywordForm.h"
 #include "RE/T/TESForm.h"
@@ -18,6 +19,7 @@ namespace DwemerLogistics::EngineBound
 		}
 
 		item.formID = a_form->GetFormID();
+		item.localFormID = Engine::LocalFormID(item.formID);
 
 		const char* editorID = a_form->GetFormEditorID();
 		item.editorID = editorID ? editorID : "";

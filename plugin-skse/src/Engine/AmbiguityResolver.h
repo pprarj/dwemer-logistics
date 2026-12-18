@@ -30,6 +30,6 @@ namespace DwemerLogistics::Engine
 		// candidates does not need to be pre-filtered for eligibility - this
 		// function applies the CONTENT_MATCH/RULE_BASED/BOTH eligibility check
 		// itself before running the tie-break order.
-		static RoutingDecision Resolve(const ItemRef& item, std::vector<ContainerCandidate> candidates);
+		static RoutingDecision Resolve(const ItemRef& item, std::vector<ContainerCandidate> candidates, const FormListMatcher& lists = {});
 	};
 }

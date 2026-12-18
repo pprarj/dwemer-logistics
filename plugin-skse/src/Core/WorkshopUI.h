@@ -32,7 +32,8 @@ namespace DwemerLogistics::Core::WorkshopUI
 			"igTableNextColumn", "igGetContentRegionAvail", "igGetFontSize", "igIsItemClicked", "igCalcTextSize",
 			"igSetNextWindowSizeConstraints", "igSetNextWindowPos", "igSetNextWindowBgAlpha",
 			"igCollapsingHeader_TreeNodeFlags", "igPushTextWrapPos", "igPopTextWrapPos",
-			"igGetFrameHeightWithSpacing", "igAlignTextToFramePadding", "igNewLine"
+			"igGetFrameHeightWithSpacing", "igAlignTextToFramePadding", "igNewLine", "igTableSetupColumn", "igGetWindowHeight", "igIndent", "igUnindent",
+			"igBeginTabBar", "igEndTabBar", "igBeginTabItem", "igEndTabItem"
 		};
 		for (const auto* name : names) {
 			if (!GetMenuFrameworkFunction<void*>(name)) return false;
@@ -119,6 +120,18 @@ namespace DwemerLogistics::Core::WorkshopUI
 	private:
 		bool m_open;
 	};
+
+	// Fixed rows do not collapse when positioned near the end of an outer scroll.
+	inline float RowsHeight(float a_rows)
+	{
+		return a_rows * (ImGuiMCP::GetFrameHeightWithSpacing() + 0.8f * Em()) + 2.0f * Em();
+	}
+
+	inline void ContinueLine(float a_width)
+	{
+		ImGuiMCP::SameLine();
+		if (ImGuiMCP::GetContentRegionAvail().x < a_width) ImGuiMCP::NewLine();
+	}
 
 	inline float ListHeight(float a_rows)
 	{

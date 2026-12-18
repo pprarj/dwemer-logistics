@@ -57,12 +57,15 @@ namespace DwemerLogistics::Engine
 		}
 	}
 
-	RoutingDecision AmbiguityResolver::Resolve(const ItemRef& item, std::vector<ContainerCandidate> candidates)
+	RoutingDecision AmbiguityResolver::Resolve(const ItemRef& item, std::vector<ContainerCandidate> candidates, const FormListMatcher& lists)
 	{
 		// Step 1: explicit blacklist eliminates, unconditionally.
 		std::vector<ContainerCandidate> survivors;
 		for (auto& candidate : candidates) {
-			if (!AnyRuleMatches(candidate.config->blacklist, item)) {
+			// Unavailable lists invalidate the whole destination, including Content
+			// and Both; do not turn an unknown exclusion into permission to move.
+			if (!RulesEvaluable(candidate.config->rules, lists) || !RulesEvaluable(candidate.config->blacklist, lists)) continue;
+			if (!AnyRuleMatches(candidate.config->blacklist, item, lists, true)) {
 				survivors.push_back(candidate);
 			}
 		}
@@ -72,7 +75,7 @@ namespace DwemerLogistics::Engine
 		// deprioritized one.
 		std::vector<std::pair<ContainerCandidate, bool>> eligible;
 		for (auto& candidate : survivors) {
-			const bool ruleMatched = AnyRuleMatches(candidate.config->rules, item);
+			const bool ruleMatched = AnyRuleMatches(candidate.config->rules, item, lists);
 			if (IsEligible(candidate, ruleMatched)) {
 				eligible.emplace_back(candidate, ruleMatched);
 			}
